@@ -1,0 +1,26 @@
+FROM registry.access.redhat.com/ubi9/python-311:latest
+
+WORKDIR /opt/memoryhub
+
+# Install the core package and its declared dependencies for both Alembic
+# environments.
+COPY --chown=1001:0 core/memoryhub_core/ ./core/memoryhub_core/
+RUN pip install --no-cache-dir ./core/memoryhub_core
+
+# The migration files and Alembic environments are kept together in this
+# image so a release can migrate both schemas without a source checkout.
+COPY --chown=1001:0 core/alembic/ ./core/alembic/
+COPY --chown=1001:0 --chmod=0644 core/alembic.ini ./core/alembic.ini
+COPY --chown=1001:0 auth/alembic/ ./auth/alembic/
+COPY --chown=1001:0 --chmod=0644 auth/alembic.ini ./auth/alembic.ini
+COPY --chown=1001:0 --chmod=0644 auth/src/__init__.py ./auth/src/__init__.py
+COPY --chown=1001:0 --chmod=0644 auth/src/models.py ./auth/src/models.py
+COPY --chown=1001:0 --chmod=0755 run-migrations.sh ./run-migrations.sh
+
+RUN find ./core ./auth -type d -exec chmod 755 {} \; \
+    && find ./core ./auth -type f -exec chmod 644 {} \;
+
+ENV PYTHONUNBUFFERED=1
+USER 1001
+
+ENTRYPOINT ["/opt/memoryhub/run-migrations.sh"]

@@ -1,5 +1,6 @@
-# Use with make helm-install ARGS="--prebuilt-images --values <this-file>".
-# Replace every example image with a published image the cluster can pull.
+# Optional image overrides for a custom registry or mirror. The chart already
+# defaults to the published MemoryHub images; replace every example path/tag
+# before using this file. `--prebuilt-images` remains accepted for compatibility.
 # For a private registry, create this pull Secret in each workload namespace.
 imagePullSecrets: []
 
@@ -10,7 +11,7 @@ mcp:
 
 auth:
   image:
-    repository: registry.example.com/team/memoryhub-auth
+    repository: registry.example.com/team/auth-server
     tag: replace-with-published-tag
 
 ui:

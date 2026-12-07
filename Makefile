@@ -16,7 +16,7 @@ help:
 	@echo "  make build-auth     - Build the auth server image only"
 	@echo "  make build-ui       - Build the dashboard UI image only"
 	@echo "  make helm-check     - Lint and compare Helm output with deployment manifests"
-	@echo "  make helm-install   - Fresh OpenShift install using Helm (or ARGS=--prebuilt-images)"
+	@echo "  make helm-install   - Fresh OpenShift install using published images (ARGS=--build-images to build from source)"
 	@echo "  make helm-uninstall                          - Remove a Helm-managed install (retains data PVCs and namespaces by default)"
 	@echo "  make helm-uninstall ARGS='--delete-namespaces --yes' - Remove install and delete all namespaces and data"
 	@echo "  make uninstall      - Remove all MemoryHub resources from the cluster"

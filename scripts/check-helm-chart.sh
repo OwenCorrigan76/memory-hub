@@ -21,6 +21,10 @@ fi
 echo "Linting Helm chart..."
 helm lint "$CHART_DIR" --strict
 
+echo "Checking Helm release version contract..."
+python3 "$REPO_ROOT/scripts/check_helm_release_contract.py" \
+    --check-images --image-owner redhat-ai-americas
+
 echo "Rendering default Kubernetes manifests..."
 helm template memoryhub "$CHART_DIR" \
     --namespace memory-hub-mcp > "$TEMP_DIR/default.yaml"
@@ -45,6 +49,19 @@ helm template memoryhub "$CHART_DIR" \
     --api-versions security.openshift.io/v1 \
     --set models.variant=gpu \
     > "$TEMP_DIR/openshift-gpu.yaml"
+
+echo "Rendering custom application image overrides..."
+helm template memoryhub "$CHART_DIR" \
+    --namespace memory-hub-mcp \
+    --set mcp.image.repository=registry.example.com/team/mcp \
+    --set mcp.image.tag=test-mcp \
+    --set auth.image.repository=registry.example.com/team/auth \
+    --set auth.image.tag=test-auth \
+    --set ui.image.repository=registry.example.com/team/ui \
+    --set ui.image.tag=test-ui \
+    > "$TEMP_DIR/custom-images.yaml"
+python3 "$REPO_ROOT/scripts/check_helm_image_overrides.py" \
+    "$TEMP_DIR/custom-images.yaml"
 
 echo "Comparing chart resources and workload settings with current manifests..."
 python3 "$REPO_ROOT/scripts/check_helm_chart_alignment.py" \

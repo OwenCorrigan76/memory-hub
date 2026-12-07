@@ -75,6 +75,34 @@ active kubeconfig context.
 
 ## Helm installation
 
+### Install published artifacts with Helm
+
+The published Helm chart, three application images, and version-matched
+migration image are hosted in GHCR. This path does not require cloning the
+source repository or building images locally. Follow the [chart guide's staged
+installation steps](../../charts/memoryhub/README.md#install-the-published-chart-with-helm):
+install infrastructure with MCP/auth/UI and model services disabled, run the
+release's migration helper Job, then enable the services with a Helm upgrade.
+
+Create the values file for your cluster before running the command. The chart
+defaults use the matching published image version; override `mcp.image.tag`,
+`auth.image.tag`, and `ui.image.tag` together to select another image release,
+or set the corresponding digest to pin an image. Configure OpenShift Routes
+and OAuth URLs. The chart can render Kubernetes Ingress resources when
+OpenShift settings are disabled, but its integrated auth and OAuth proxy
+currently depends on OpenShift APIs; Kubernetes needs a separately designed
+identity integration. The chart README documents chart values, required
+Secrets, migrations, data retention, upgrades, and uninstall behavior.
+
+Direct chart installation expects the referenced Secrets and
+`memoryhub-users` ConfigMap to exist, plus the OpenShift OAuthClient when
+using OpenShift. The matching release provides the database migrations and a
+helper that runs them in-cluster without a repository checkout. Private
+packages require registry credentials; public GHCR packages can be pulled
+anonymously.
+
+### Full setup from a source checkout
+
 For the same one-command experience as `make install`, run:
 
 ```bash
@@ -82,10 +110,10 @@ MEMORYHUB_CONTEXT=mcp-rhoai make helm-install
 ```
 
 The installer creates the component namespaces, securely generates and copies
-the required Secrets, runs both database migration sets, builds the MCP/auth/UI
-images with the existing OpenShift build scripts, creates the OpenShift
-OAuthClient, and then installs the chart. It uses the standard seven namespace
-names and CPU models by default. To customize chart values, supply a YAML file:
+the required Secrets, runs both database migration sets, uses the published
+MCP/auth/UI images, creates the OpenShift OAuthClient, and then installs the
+chart. It uses the standard seven namespace names and CPU models by default.
+To customize chart values, supply a YAML file:
 
 ```bash
 cp charts/memoryhub/values-openshift.example.yaml values-openshift.yaml
@@ -93,23 +121,21 @@ cp charts/memoryhub/values-openshift.example.yaml values-openshift.yaml
 MEMORYHUB_CONTEXT=mcp-rhoai make helm-install ARGS="--values values-openshift.yaml"
 ```
 
-To avoid building application images during installation, publish the images
-to a registry the cluster can access, set the `mcp.image`, `auth.image`, and
-`ui.image` repository/tag values in the file, then use:
+The published image references must exist in a registry the cluster can pull
+from. Until the first tagged artifact release has completed, use the
+explicit source-build option:
 
 ```bash
-cp charts/memoryhub/values-openshift.prebuilt.example.yaml values-openshift.yaml
-# Replace the three image paths and tags with published images.
-MEMORYHUB_CONTEXT=mcp-rhoai make helm-install \
-  ARGS="--prebuilt-images --values values-openshift.yaml"
+MEMORYHUB_CONTEXT=mcp-rhoai make helm-install ARGS="--build-images"
 ```
 
-This mode validates that the three application images use registry-qualified
-paths, then skips the MCP/auth/UI builds. It still creates Secrets, runs
-migrations, registers the OAuthClient, and installs the Helm release. This
-repository does not currently publish those images in CI, so they must already
-exist in a registry before using this mode. For custom namespaces, Route hosts,
-or Secret names, use the direct chart workflow described in the chart guide.
+By default the installer validates the published image paths and skips
+application image builds. `--prebuilt-images` remains accepted for
+compatibility. Use a values file to override image repositories for a custom
+registry or mirror. The installer still creates Secrets, runs migrations,
+registers the OAuthClient, and installs the Helm release. For custom namespaces,
+Route hosts, or Secret names, use the direct chart workflow described in the
+chart guide.
 
 The installer still requires the cluster permissions listed in the [Helm
 chart guide](../../charts/memoryhub/README.md), including permission to create

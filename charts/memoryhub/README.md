@@ -6,9 +6,12 @@ release. Workloads retain the existing multi-namespace layout. The existing
 The documented Helm path is a fresh MemoryHub installation: it does not adopt
 existing workloads or data claims. For an OpenShift fresh install, use
 `make helm-install`; it coordinates setup and applies this chart without
-applying the Kustomize workload manifests. Direct `helm upgrade --install`
-remains available when images, migrations, Secrets, ConfigMaps, and the
-OpenShift OAuthClient are managed separately.
+applying the Kustomize workload manifests. It uses the published application
+image references in the chart by default. Use `--build-images` to build the
+three application images from this checkout instead. Direct
+`helm upgrade --install` remains available for direct chart users. They
+provision Secrets and ConfigMaps, manage the OpenShift OAuthClient, and run the
+published migration Job before enabling app services.
 
 ## Chart scope
 
@@ -30,31 +33,31 @@ MEMORYHUB_CONTEXT=mcp-rhoai make helm-install
 It creates the standard namespaces with a namespace-only chart pass, generates
 the database, MinIO, auth, and UI Secrets, creates `memoryhub-users`, installs
 the database, object store, and cache, runs core and auth database migrations,
-builds MCP, auth, and UI images using the existing OpenShift build scripts, registers the
-OpenShift OAuthClient, and enables the complete Helm release. It also stores
+uses the published MCP, auth, and UI images, registers the OpenShift OAuthClient,
+and enables the complete Helm release. It also stores
 the first user's generated API key in `~/.config/memoryhub/credentials` under
 the selected context. Re-running after an interrupted install reuses existing
 Secrets and user configuration. After installation, use Helm's normal
 `upgrade` workflow for configuration changes. The target expects the standard
 namespace names and does not deploy the optional RHOAI dashboard tile.
 
-To avoid running application image builds during installation, publish the
-MCP, auth, and UI images first, set their full registry paths and tags in a
-values file, then pass `--prebuilt-images`:
+The chart's published MCP, auth, and UI references must already exist in a
+registry the cluster can pull from. Until the first tagged artifact release
+has completed, use the source-build option below instead.
+
+To build the application images from this checkout during installation, pass
+`--build-images`:
 
 ```bash
-cp charts/memoryhub/values-openshift.prebuilt.example.yaml values-openshift.yaml
-# Replace the three example image references with images available to the cluster.
-MEMORYHUB_CONTEXT=mcp-rhoai make helm-install \
-  ARGS="--prebuilt-images --values values-openshift.yaml"
+MEMORYHUB_CONTEXT=mcp-rhoai make helm-install ARGS="--build-images"
 ```
 
-This skips only the MCP/auth/UI image builds. Namespace setup, credentials,
-migrations, OAuthClient registration, and Helm installation still run. The
-chart does not publish application images, and this repository currently has
-no CI workflow that publishes them; a usable registry image must exist before
-using this mode. For a private registry, create the referenced pull Secret in
-every namespace where a workload pulls one of those images.
+Source-build mode runs the existing OpenShift build scripts and points the
+chart at their local ImageStreams. `--prebuilt-images` remains accepted as a
+compatibility flag; published images are already the default. To override the
+published references, supply `mcp.image`, `auth.image`, and `ui.image` values.
+For a private registry, create the referenced pull Secret in every namespace
+where a workload pulls one of those images.
 
 If a previous Kustomize installation left the chart's auth ClusterRole or
 ClusterRoleBindings behind, the installer checks that each object's rules and
@@ -73,19 +76,17 @@ The one-command installer always uses the standard namespace names and
 resolves the OpenShift Route hosts and OAuth URL from the cluster, overriding
 those fields in an optional values file. It keeps the standard namespace,
 ServiceAccount, OAuth client, and Secret names so they match the resources it
-creates. In the default mode it builds the three application images and uses
-the chart's standard OpenShift ImageStream names. In `--prebuilt-images` mode,
-the three application image values are taken from your values file and checked
-for registry-qualified paths. Other values can tune resources, storage,
-probes, and model selection. Use direct Helm installation for custom
-namespaces or externally managed Secrets.
+creates. By default it uses the chart's published image references and checks
+that they are registry-qualified. With `--build-images`, it builds the images
+and overrides those references with the standard OpenShift ImageStream names.
+Other values can tune resources, storage, probes, and model selection. Use
+direct Helm installation for custom namespaces or externally managed Secrets.
 
 The installer needs `oc`, Helm 3, Python 3, and OpenSSL locally, plus cluster
 permissions to create namespaces, namespaced resources, SCC bindings, auth
 ClusterRoleBindings, and the cluster-scoped OpenShift OAuthClient. The default
-mode builds the three application images on OpenShift, so the installer also
-needs permission to create and run the repository BuildConfigs. Prebuilt mode
-does not need those build permissions. It waits for the
+published-image mode does not need permission to create or run BuildConfigs;
+`--build-images` does. The installer waits for the
 database and workloads to become ready. The optional RHOAI dashboard tile
 remains on its existing integration path.
 
@@ -247,30 +248,29 @@ repository's local build scripts or Alembic migrations.
 
 ### Build or publish the application images
 
-The default MCP, auth, and UI image names (`memory-hub-mcp:latest`,
-`auth-server:latest`, and `memoryhub-ui:latest`) match the OpenShift
-ImageStreams used by the existing deployment. Their pod templates retain
-OpenShift's short-name resolution annotation. For a fresh OpenShift install,
-the build scripts create the corresponding BuildConfig and ImageStream, then
-build the image without changing the Deployment:
+The chart defaults point to the published MCP, auth, and UI images in GHCR,
+tagged with the chart release version. The publisher also publishes a
+version-matched `memoryhub-migrations` image for checkout-free database
+migrations. For an OpenShift source build, use the explicit wrapper option; the
+existing scripts create the BuildConfigs and ImageStreams without changing the
+Deployment:
 
 ```bash
-MEMORYHUB_CONTEXT=mcp-rhoai scripts/build-full.sh
+MEMORYHUB_CONTEXT=mcp-rhoai make helm-install ARGS="--build-images"
 ```
 
-Run this after the target namespaces exist and before enabling MCP, auth, or
-the UI. The script builds only those three application images; it does not
-build PostgreSQL, MinIO, Valkey, or the model-server images. It currently
-targets the default MCP, auth, and UI namespace names. If you customize those
-names, build and publish the images to a registry accessible from the cluster,
-then configure the chart with the corresponding full repository and tag.
+Run this from a source checkout after the target namespaces exist and before
+enabling MCP, auth, or the UI. This source path builds only those three
+application images; it does not build PostgreSQL, MinIO, Valkey, or the
+model-server images. It currently targets the default MCP, auth, and UI
+namespace names. The published image releases are available under the chart
+version; before the first release is published, use this source-build path or
+provide images from a registry you control.
 
-For Kubernetes clusters, or when promoting a release between OpenShift
-clusters, publish the application images to an accessible registry and use
-explicit image references. Prefer immutable tags or digests for production.
-Registry pull Secrets can be configured once in chart values, but Kubernetes
-requires a copy of each referenced Secret in every namespace where a chart
-workload runs:
+For a custom registry or mirror, override the application image references.
+Prefer immutable release tags or digests for production. Registry pull Secrets
+can be configured once in chart values, but Kubernetes requires a copy of each
+referenced Secret in every namespace where a chart workload runs:
 
 ```yaml
 imagePullSecrets:
@@ -281,7 +281,7 @@ mcp:
     tag: "1.2.3"
 auth:
   image:
-    repository: quay.io/example/memoryhub-auth
+    repository: quay.io/example/auth-server
     tag: "1.2.3"
 ui:
   image:
@@ -297,21 +297,75 @@ optional cleanup job have their own image values. The retention job follows
 `mcp.image` by default; set fields under `maintenance.retention.image` to
 override only the repository, tag/digest, or pull policy that needs to differ.
 
-The one-command OpenShift installer can use pre-published images with
-`--prebuilt-images`; it validates the rendered MCP, auth, and UI image paths
-before making cluster changes. The default mode continues to build these
-images with the existing OpenShift build scripts.
+The one-command OpenShift installer uses published images by default and
+validates the rendered MCP, auth, and UI image paths before making cluster
+changes. `--prebuilt-images` is retained as a compatibility flag. Use
+`--build-images` to build from this checkout and select the local ImageStreams.
+The default GHCR packages must be published and public for anonymous image
+pulls; a newly created GHCR package may need its visibility changed in GitHub
+package settings.
 
 ### Run database migrations before enabling services
 
-The current MCP container does not contain the repository-root `alembic/`
-directory or `alembic.ini`, so it cannot run the core database migrations.
-The chart deliberately does not create a migration Job that would fail at
-runtime. Instead, run both migration sets from a local repository checkout
-after PostgreSQL is ready and before enabling MCP/auth/UI. The scripts
-port-forward PostgreSQL and read credentials from the configured database
-Secret. They require `oc` access to the cluster and locally installed Python
-dependencies:
+The MCP and auth runtime images do not provide a combined migration runner. The
+artifact publisher builds a separate `memoryhub-migrations` image containing
+both Alembic environments. Its release also includes
+`run-published-migrations.sh`, which starts the image as a Kubernetes Job and
+reads the PostgreSQL credentials from the existing Secret. This avoids a
+repository checkout and does not put passwords in Helm values or command-line
+arguments.
+
+For a fresh direct chart install, first provision the required Secrets,
+`memoryhub-users` ConfigMap, and OpenShift OAuthClient. Install infrastructure
+with application services disabled so migrations finish before MCP, auth, and
+UI start:
+
+```bash
+VERSION=0.1.0
+CONTEXT="your-kube-context" # replace with your kubeconfig context
+helm upgrade --install memoryhub \
+  oci://ghcr.io/redhat-ai-americas/charts/memoryhub \
+  --version "$VERSION" --kube-context "$CONTEXT" \
+  --namespace memory-hub-mcp --create-namespace \
+  --values memoryhub-values.yaml \
+  --set mcp.enabled=false --set auth.enabled=false --set ui.enabled=false \
+  --set models.enabled=false
+kubectl rollout status statefulset/memoryhub-pg --context "$CONTEXT" \
+  -n memoryhub-db --timeout=5m
+```
+
+Download the migration helper from the matching GitHub release and run it
+against the database Secret. The helper uses `oc` or `kubectl` and submits a
+Job to the database namespace. The operator needs permission there to read the
+database Secret, create and watch Jobs and Pods, and read Job logs:
+
+```bash
+gh release download "memoryhub/v${VERSION}" \
+  --repo redhat-ai-americas/memory-hub \
+  --pattern run-published-migrations.sh
+bash ./run-published-migrations.sh \
+  --context "$CONTEXT" \
+  --image "ghcr.io/redhat-ai-americas/memoryhub-migrations:${VERSION}" \
+  --namespace memoryhub-db \
+  --secret memoryhub-pg-credentials
+```
+
+After the Job completes successfully, run `helm upgrade --install` again with
+the same release name and values file, adding `--reset-values` and omitting the
+bootstrap-only disabled-workload overrides. This resets those settings to the
+chart defaults, so the chart starts the application services and model servers
+against the migrated database. For a private registry, pass
+`--image-pull-secret <secret-name>` to the helper; that Secret must exist in
+`memoryhub-db`.
+
+The helper retains its Job so its logs remain available. If a migration Job
+fails, inspect the Job and database state before retrying. For upgrades, follow
+the release notes for the new migration image and schedule any required service
+maintenance; the helper does not stop running application workloads.
+
+The following local scripts remain available for source-checkout installs.
+They port-forward PostgreSQL and run both migration sets using locally
+installed Python dependencies:
 
 ```bash
 # In the repository root, install the core migration dependencies once.
@@ -326,10 +380,9 @@ MEMORYHUB_CONTEXT=mcp-rhoai scripts/run-migrations.sh memoryhub-db memoryhub-pg-
 MEMORYHUB_CONTEXT=mcp-rhoai scripts/run-auth-migrations.sh memoryhub-db memoryhub-pg-credentials
 ```
 
-Run the core migration first, then the auth migration. If the chart uses a
-custom database namespace or source Secret name, replace the two script
-arguments accordingly. Both scripts accept local environment overrides for
-database connection fields; never put passwords into chart values or command
+The published migration image always runs the core migration first and the auth
+migration second. The local scripts accept custom database namespace and
+Secret names as arguments. Never put passwords into chart values or command
 line `--set` arguments.
 
 ## OpenShift installation
@@ -403,20 +456,104 @@ and chart-created namespaces are retained by default; Valkey and model-cache
 PVCs are removed on uninstall. See [Default retention](#default-retention) for
 data reuse, cleanup, and the explicit deletion workflow.
 
-For direct chart management, use this command after completing the Secret,
-image, migration, OAuthClient, and URL setup described above:
+## Install the published chart with Helm
+
+The chart is published as an OCI artifact in GHCR. Select a chart version and
+install it without cloning this repository. On a fresh install, first follow
+the staged migration steps above; this command is the final stage that enables
+the application services:
 
 ```bash
-helm upgrade --install memoryhub ./charts/memoryhub \
-  --kube-context mcp-rhoai \
-  -n memory-hub-mcp --create-namespace \
-  -f values-openshift.yaml
+echo "$GHCR_TOKEN" | helm registry login ghcr.io \
+  --username "$GHCR_USER" --password-stdin # only for a private package
 ```
 
-The Helm release owns MCP, Valkey, PostgreSQL, MinIO, auth, UI, the two model
-deployments, and the retention CronJob across those namespaces. `--create-namespace`
-creates only `memory-hub-mcp`; the chart templates create the other six. Keep
-RHOAI and `memoryhub-agents` on their separate installation paths.
+```bash
+helm upgrade --install memoryhub \
+  oci://ghcr.io/redhat-ai-americas/charts/memoryhub \
+  --reset-values \
+  --version 0.1.0 \
+  --kube-context <your-kube-context> \
+  --namespace memory-hub-mcp --create-namespace \
+  --values memoryhub-values.yaml
+```
+
+Create `memoryhub-values.yaml` outside the repository with your cluster's
+Route or Ingress hosts and required public URLs. `helm show values oci://ghcr.io/redhat-ai-americas/charts/memoryhub --version 0.1.0` displays the defaults. Image tags default to the same release version as the chart; pin an
+image digest through `mcp.image.digest`, `auth.image.digest`, or
+`ui.image.digest` when needed. The CPU/GPU model-server settings remain
+independent under `models.variant`.
+
+For OpenShift, a small values file can contain the public endpoints:
+
+```yaml
+openshift:
+  enabled: true
+  routes: true
+mcp:
+  route:
+    host: mcp.example.com
+auth:
+  issuer: https://auth.example.com
+  oauthAuthorizeUrl: https://oauth-openshift.apps.cluster.example.com/oauth/authorize
+  route:
+    host: auth.example.com
+ui:
+  route:
+    host: ui.example.com
+  publicMcpUrl: https://mcp.example.com/mcp/
+  publicAuthUrl: https://auth.example.com
+```
+
+Before installing directly, provision the Secrets and `memoryhub-users`
+ConfigMap referenced by the values in their target namespaces and prepare the
+OpenShift OAuthClient when using OpenShift. Follow [Run database migrations
+before enabling services](#run-database-migrations-before-enabling-services)
+to run the published migration image before starting the app services. The
+chart references credentials by Secret name and does not create credential
+values. The `make helm-install` source-checkout workflow automates these setup
+steps; direct OCI chart use expects them to be managed separately.
+
+For Kubernetes, set `openshift.enabled=false`, configure `ingress.enabled`
+and the component `*.ingress` values, and provide the cluster's ingress class
+and hosts. The chart can render Kubernetes Ingress resources, but the current
+integrated auth and OAuth proxy configuration depends on OpenShift APIs; a
+Kubernetes deployment needs a separately designed identity integration.
+For OpenShift, leave the defaults enabled and configure the OpenShift Route
+hosts and OAuth URLs. The chart owns MCP, Valkey, PostgreSQL,
+MinIO, auth, UI, both model deployments, and the retention CronJob across its
+namespaces. `--create-namespace` creates only `memory-hub-mcp`; chart templates
+create the other six. Keep RHOAI and `memoryhub-agents` on their separate
+installation paths.
+
+Before upgrading, download the migration helper and run the new release's
+migration image against the database. Follow that release's notes for any
+required maintenance window; the helper does not stop existing workloads. Once
+the Job succeeds, upgrade the chart:
+
+```bash
+helm upgrade --install memoryhub \
+  oci://ghcr.io/redhat-ai-americas/charts/memoryhub \
+  --version 0.2.0 \
+  --kube-context <your-kube-context> \
+  --namespace memory-hub-mcp --values memoryhub-values.yaml
+```
+
+Uninstall the release with:
+
+```bash
+helm uninstall memoryhub --kube-context <your-kube-context> \
+  --namespace memory-hub-mcp
+```
+
+Direct Helm uninstall does not remove the separately managed OpenShift
+OAuthClient, Secrets, or `memoryhub-users` ConfigMap. PostgreSQL and MinIO data
+PVCs are retained by default. Review the [retention and deletion
+instructions](#default-retention) before deleting namespaces or PVCs; deleting
+them removes stored data. For private registries, configure
+`imagePullSecrets` and create each referenced Secret in every workload
+namespace. Public GHCR packages allow anonymous pulls and are required for the
+short command above to work without registry login.
 
 ### Fresh-install boundary
 

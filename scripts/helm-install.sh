@@ -11,14 +11,14 @@ CONTEXT="${MEMORYHUB_CONTEXT:-mcp-rhoai}"
 RELEASE="${MEMORYHUB_HELM_RELEASE:-memoryhub}"
 NAMESPACE="${MEMORYHUB_HELM_NAMESPACE:-memory-hub-mcp}"
 VALUES_FILE="${MEMORYHUB_HELM_VALUES:-}"
-PREBUILT_IMAGES=false
+PREBUILT_IMAGES=true
 TEMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TEMP_DIR"' EXIT
 
 usage() {
     cat <<'EOF'
 Usage: make helm-install [ARGS="--values path/to/values.yaml"]
-       make helm-install ARGS="--prebuilt-images --values values-openshift.yaml"
+       make helm-install ARGS="--build-images --values values-openshift.yaml"
 
 Environment:
   MEMORYHUB_CONTEXT       OpenShift context (default: mcp-rhoai)
@@ -29,9 +29,11 @@ Environment:
 The one-command installer uses the repository's standard seven namespaces.
 The release namespace is currently fixed to memory-hub-mcp; use the chart
 directly for a custom namespace layout.
-By default it builds MCP, auth, and UI images with the repository's OpenShift
-build scripts. --prebuilt-images skips those builds and requires registry-
-qualified mcp.image, auth.image, and ui.image values in the values file.
+By default it uses the published MCP, auth, and UI images configured in the
+chart. The images must already be available to the cluster. --build-images
+explicitly builds the three images from this checkout with the OpenShift build
+scripts and uses the matching local ImageStreams. The older --prebuilt-images
+flag remains accepted; prebuilt images are now the default.
 EOF
 }
 
@@ -57,6 +59,10 @@ while [[ $# -gt 0 ]]; do
             PREBUILT_IMAGES=true
             shift
             ;;
+        --build-images)
+            PREBUILT_IMAGES=false
+            shift
+            ;;
         --help|-h)
             usage
             exit 0
@@ -78,11 +84,6 @@ if [[ -n "$VALUES_FILE" && ! -f "$VALUES_FILE" ]]; then
     echo "Values file not found: $VALUES_FILE" >&2
     exit 2
 fi
-if [[ "$PREBUILT_IMAGES" == true && -z "$VALUES_FILE" ]]; then
-    echo "--prebuilt-images requires a values file with mcp.image, auth.image, and ui.image references." >&2
-    exit 2
-fi
-
 for command in oc helm openssl python3; do
     command -v "$command" >/dev/null 2>&1 || {
         echo "Required command not found: $command" >&2
@@ -94,8 +95,12 @@ validate_prebuilt_image() {
     local component="$1" template="$2" container="$3"
     local rendered="$TEMP_DIR/prebuilt-${component}.yaml" image
 
-    helm template "$RELEASE" "$CHART_DIR" -n "$NAMESPACE" \
-        -f "$VALUES_FILE" --show-only "$template" > "$rendered"
+    local helm_args=(template "$RELEASE" "$CHART_DIR" -n "$NAMESPACE")
+    if [[ -n "$VALUES_FILE" ]]; then
+        helm_args+=(-f "$VALUES_FILE")
+    fi
+    helm_args+=(--show-only "$template")
+    helm "${helm_args[@]}" > "$rendered"
     image=$(python3 - "$rendered" "$container" <<'PY'
 import pathlib, re, sys
 
@@ -112,7 +117,7 @@ for line in pathlib.Path(path).read_text().splitlines():
 PY
 )
     if [[ -z "$image" || "$image" != */* || "$image" == *registry.example.com* || "$image" == *replace-with-published-tag* ]]; then
-        echo "Prebuilt mode needs a registry-qualified image for ${component}.image in $VALUES_FILE; rendered image was '${image:-missing}'." >&2
+        echo "Prebuilt mode needs a registry-qualified image for ${component}.image; rendered image was '${image:-missing}'." >&2
         echo "Use a full image path such as registry.example.com/team/${component}:tag." >&2
         exit 2
     fi
@@ -123,6 +128,17 @@ if [[ "$PREBUILT_IMAGES" == true ]]; then
     validate_prebuilt_image mcp templates/mcp/deployment.yaml mcp-server
     validate_prebuilt_image auth templates/auth/deployment.yaml auth-server
     validate_prebuilt_image ui templates/ui/deployment.yaml memoryhub-ui
+fi
+
+if [[ "$PREBUILT_IMAGES" != true ]]; then
+    cat > "$TEMP_DIR/source-build-images.yaml" <<'EOF'
+mcp:
+  image: { repository: memory-hub-mcp, tag: latest, pullPolicy: Always }
+auth:
+  image: { repository: auth-server, tag: latest, pullPolicy: Always }
+ui:
+  image: { repository: memoryhub-ui, tag: latest, pullPolicy: Always }
+EOF
 fi
 
 if ! oc whoami --context "$CONTEXT" >/dev/null 2>&1; then
@@ -364,6 +380,11 @@ helm_stage() {
     # Direct Helm users can set custom hosts themselves.
     if [[ -f "$TEMP_DIR/runtime-values.yaml" ]]; then
         args+=(-f "$TEMP_DIR/runtime-values.yaml")
+    fi
+    # The published images are chart defaults. Source-build mode explicitly
+    # selects the ImageStreams produced by scripts/build-full.sh.
+    if [[ "$PREBUILT_IMAGES" != true ]]; then
+        args+=(-f "$TEMP_DIR/source-build-images.yaml")
     fi
     args+=(-f "$stage_values")
 
@@ -667,7 +688,7 @@ unset OAUTH_CLIENT_SECRET
 if [[ "$PREBUILT_IMAGES" == true ]]; then
     echo "==> Using prebuilt MCP, auth, and UI images; skipping application image builds"
 else
-    echo "==> Building MCP, auth, and UI images"
+    echo "==> Building MCP, auth, and UI images from source"
     MEMORYHUB_CONTEXT="$CONTEXT" "$REPO_ROOT/scripts/build-full.sh"
 fi
 

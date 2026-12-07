@@ -18,21 +18,29 @@ on:
       - 'scripts/run-seed-oauth-clients.sh'
       - 'scripts/check-helm-chart.sh'
       - 'scripts/check_helm_chart_alignment.py'
+      - 'scripts/check_helm_image_overrides.py'
+      - 'scripts/check_helm_release_contract.py'
       - 'memory-hub-mcp/Containerfile'
       - 'memory-hub-mcp/deploy/build-context.sh'
       - 'memoryhub-auth/Containerfile'
       - 'memoryhub-auth/build.sh'
+      - 'memoryhub-auth/build-context.sh'
       - 'memoryhub-ui/Containerfile'
       - 'memoryhub-ui/deploy/build-context.sh'
       - 'memoryhub-ui/deploy/build.sh'
+      - 'memoryhub-migrations/Containerfile'
+      - 'memoryhub-migrations/build-context.sh'
+      - 'memoryhub-migrations/run-migrations.sh'
+      - 'scripts/run-published-migrations.sh'
       - 'docs/ARCHITECTURE.md'
       - 'docs/SYSTEMS.md'
       - 'docs/guides/cluster-install.md'
+      - 'docs/design/helm-artifact-release.md'
       - 'README.md'
       - '.github/workflows/helm-chart.yml'
+      - '.github/workflows/publish-helm-artifacts.yml'
       - 'Makefile'
   pull_request:
-    branches: [main]
     paths:
       - 'charts/memoryhub/**'
       - 'deploy/**'
@@ -48,18 +56,27 @@ on:
       - 'scripts/run-seed-oauth-clients.sh'
       - 'scripts/check-helm-chart.sh'
       - 'scripts/check_helm_chart_alignment.py'
+      - 'scripts/check_helm_image_overrides.py'
+      - 'scripts/check_helm_release_contract.py'
       - 'memory-hub-mcp/Containerfile'
       - 'memory-hub-mcp/deploy/build-context.sh'
       - 'memoryhub-auth/Containerfile'
       - 'memoryhub-auth/build.sh'
+      - 'memoryhub-auth/build-context.sh'
       - 'memoryhub-ui/Containerfile'
       - 'memoryhub-ui/deploy/build-context.sh'
       - 'memoryhub-ui/deploy/build.sh'
+      - 'memoryhub-migrations/Containerfile'
+      - 'memoryhub-migrations/build-context.sh'
+      - 'memoryhub-migrations/run-migrations.sh'
+      - 'scripts/run-published-migrations.sh'
       - 'docs/ARCHITECTURE.md'
       - 'docs/SYSTEMS.md'
       - 'docs/guides/cluster-install.md'
+      - 'docs/design/helm-artifact-release.md'
       - 'README.md'
       - '.github/workflows/helm-chart.yml'
+      - '.github/workflows/publish-helm-artifacts.yml'
       - 'Makefile'
   workflow_dispatch:
 
@@ -99,10 +116,22 @@ jobs:
             scripts/run-seed-oauth-clients.sh \
             memory-hub-mcp/deploy/build-context.sh \
             memoryhub-auth/build.sh \
+            memoryhub-auth/build-context.sh \
             memoryhub-ui/deploy/build-context.sh \
-            memoryhub-ui/deploy/build.sh; do
+            memoryhub-ui/deploy/build.sh \
+            memoryhub-migrations/build-context.sh \
+            memoryhub-migrations/run-migrations.sh \
+            scripts/run-published-migrations.sh; do
             bash -n "$script"
           done
+
+      - name: Prepare and inspect migration image context
+        run: |
+          bash memoryhub-migrations/build-context.sh
+          test -f memoryhub-migrations/.build-context/core/alembic/versions/001_initial_memory_nodes.py
+          test -f memoryhub-migrations/.build-context/auth/alembic/versions/001_initial_schema.py
+          test -f memoryhub-migrations/.build-context/core/memoryhub_core/src/memoryhub_core/config.py
+          test -f memoryhub-migrations/.build-context/auth/src/models.py
 
       - name: Lint, render, and compare deployment paths
         run: bash scripts/check-helm-chart.sh

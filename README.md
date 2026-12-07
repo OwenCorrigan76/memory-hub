@@ -62,8 +62,8 @@ MEMORYHUB_CONTEXT=mcp-rhoai make helm-install
 ```
 
 It creates the same core services and namespaces, generates cluster Secrets,
-runs database migrations, builds the MCP/auth/UI images, and installs the
-workloads with Helm. To apply chart settings, copy the included example,
+runs database migrations, uses the published MCP/auth/UI images, and installs
+the workloads with Helm. To apply chart settings, copy the included example,
 fill in your cluster hosts, and pass it:
 
 ```bash
@@ -74,20 +74,26 @@ MEMORYHUB_CONTEXT=mcp-rhoai make helm-install ARGS="--values values-openshift.ya
 
 The optional RHOAI dashboard tile remains on its existing integration path.
 
-To avoid image builds during install, publish MCP, auth, and UI images to a
-registry the cluster can access, configure their image references in a values
-file, and run:
+For installation without a source checkout, use the published chart, three
+application images, and the version-matched migration image. Direct Helm
+installation is staged: provision the required Secrets and OAuth resources,
+install infrastructure with app services disabled, run the published
+migration Job, then enable the app services. Follow the [published Helm
+installation guide](charts/memoryhub/README.md#install-the-published-chart-with-helm)
+for copyable commands.
+
+The published image references must exist in a registry the cluster can pull
+from. Until the first tagged artifact release has completed, build from this
+checkout explicitly:
 
 ```bash
-cp charts/memoryhub/values-openshift.prebuilt.example.yaml values-openshift.yaml
-# Replace the three image paths and tags with published images.
-MEMORYHUB_CONTEXT=mcp-rhoai make helm-install \
-  ARGS="--prebuilt-images --values values-openshift.yaml"
+MEMORYHUB_CONTEXT=mcp-rhoai make helm-install ARGS="--build-images"
 ```
 
-The repository does not currently publish these images in CI; see the
-[Helm chart guide](charts/memoryhub/README.md#build-or-publish-the-application-images)
-for the required image and pull-secret setup.
+The installer uses published images by default. `--prebuilt-images` remains
+accepted for compatibility; custom image repositories can be supplied through
+a values file. See the [Helm chart guide](charts/memoryhub/README.md#build-or-publish-the-application-images)
+for image and pull-secret setup.
 
 To build application images without rolling out deployments, use:
 

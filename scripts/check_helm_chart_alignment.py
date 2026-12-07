@@ -204,6 +204,15 @@ def effective_pull_policy(container: dict[str, Any]) -> str:
     return "Always" if tag == "latest" else "IfNotPresent"
 
 
+def normalized_image_for_alignment(image: str) -> str:
+    """Ignore registry/tag changes for the three images published by CI."""
+    final_part = image.rsplit("/", 1)[-1]
+    image_name = final_part.rsplit("@", 1)[0].rsplit(":", 1)[0]
+    if image_name in {"memory-hub-mcp", "auth-server", "memoryhub-ui"}:
+        return image_name
+    return image
+
+
 def normalized_ports(container: dict[str, Any]) -> list[tuple[int, str]]:
     return sorted(
         (int(port["containerPort"]), port.get("protocol", "TCP"))
@@ -271,6 +280,9 @@ def compare_workloads(source: dict, chart: dict) -> None:
             ):
                 left_value = left.get(field, [] if field == "volumeMounts" else None)
                 right_value = right.get(field, [] if field == "volumeMounts" else None)
+                if field == "image":
+                    left_value = normalized_image_for_alignment(str(left_value or ""))
+                    right_value = normalized_image_for_alignment(str(right_value or ""))
                 if left_value != right_value:
                     if field == "args" and name == "combine-ca":
                         left_command = " ".join(" ".join(left_value or []).replace("\\\n", " ").split())

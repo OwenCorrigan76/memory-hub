@@ -158,7 +158,7 @@ valkey:
 # MCP server and its service endpoints, routes, environment, and probes.
 mcp:
   enabled: true
-  image: { repository: memory-hub-mcp, tag: latest, pullPolicy: Always }
+  image: { repository: ghcr.io/redhat-ai-americas/memory-hub-mcp, tag: "0.1.0", pullPolicy: Always }
   replicas: 1
   resources:
     requests: { cpu: 250m, memory: 256Mi }
@@ -209,7 +209,7 @@ mcp:
 # Authentication service and its OpenShift OAuth/RBAC configuration.
 auth:
   enabled: true
-  image: { repository: auth-server, tag: latest, pullPolicy: Always }
+  image: { repository: ghcr.io/redhat-ai-americas/auth-server, tag: "0.1.0", pullPolicy: Always }
   replicas: 1
   serviceAccountName: auth-server
   rbac:
@@ -254,7 +254,7 @@ auth:
 # Dashboard and OAuth proxy. proxyResources applies to the sidecar proxy.
 ui:
   enabled: true
-  image: { repository: memoryhub-ui, tag: latest, pullPolicy: Always }
+  image: { repository: ghcr.io/redhat-ai-americas/memoryhub-ui, tag: "0.1.0", pullPolicy: Always }
   oauthProxyImage: { repository: registry.redhat.io/openshift4/ose-oauth-proxy, tag: v4.14, pullPolicy: IfNotPresent }
   replicas: 1
   serviceAccountName: memoryhub-ui

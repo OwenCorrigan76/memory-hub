@@ -1,0 +1,533 @@
+name: Publish MemoryHub Helm artifacts
+
+on:
+  push:
+    tags:
+      - 'memoryhub/v*'
+
+permissions: {}
+
+concurrency:
+  group: memoryhub-artifact-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and publish images and chart
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ github.ref_name }}
+      OWNER: ${{ github.repository_owner }}
+      OWNER_TYPE: ${{ github.event.repository.owner.type }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate release tag and trusted source branch
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION#memoryhub/v}"
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "Release tag must be memoryhub/vX.Y.Z; got '$GITHUB_REF_NAME'." >&2
+            exit 1
+          fi
+          git fetch origin "$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"; then
+            echo "Refusing to publish: release commit is not on the default branch." >&2
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          OWNER="${OWNER,,}"
+          echo "OWNER=$OWNER" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "owner=$OWNER" >> "$GITHUB_OUTPUT"
+
+      - name: Check existing GitHub release state
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          encoded_tag="${GITHUB_REF_NAME//\//%2F}"
+          if release_json=$(gh api "/repos/$GITHUB_REPOSITORY/releases/tags/$encoded_tag" \
+            2>"$RUNNER_TEMP/release-check.err"); then
+            if [[ "$(jq -r '.draft' <<<"$release_json")" == true ]]; then
+              echo "Found an unfinished draft release; this run will resume it."
+            else
+              echo "Found an existing published release; the final step will verify it matches this run."
+            fi
+          fi
+          if [[ -s "$RUNNER_TEMP/release-check.err" ]] \
+            && ! grep -q 'HTTP 404' "$RUNNER_TEMP/release-check.err"; then
+            cat "$RUNNER_TEMP/release-check.err" >&2
+            echo "Could not confirm that this release tag is unused." >&2
+            exit 1
+          fi
+
+      - name: Set up Helm 3
+        uses: azure/setup-helm@v5
+        with:
+          version: v3.18.4
+
+      - name: Set up kubectl and Kustomize
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.36.0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install YAML parser
+        run: python -m pip install PyYAML
+
+      - name: Log in to GHCR
+        uses: redhat-actions/podman-login@v1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Validate chart, rendering, and release versions
+        run: |
+          python3 scripts/check_helm_release_contract.py --release-tag "$GITHUB_REF_NAME"
+          bash scripts/check-helm-chart.sh
+
+      - name: Check existing image tags for a resumable release
+        id: inventory
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ "$OWNER_TYPE" == "Organization" ]]; then
+            package_list_endpoint="/orgs/$OWNER/packages?package_type=container&per_page=100"
+            package_versions_endpoint="/orgs/$OWNER/packages/container"
+          else
+            package_list_endpoint="/users/$OWNER/packages?package_type=container&per_page=100"
+            package_versions_endpoint="/users/$OWNER/packages/container"
+          fi
+
+          packages=$(gh api --paginate "$package_list_endpoint" --jq '.[].name')
+          tag_digest() {
+            local package_name="$1" tag="$2" encoded_name digests
+            if ! printf '%s\n' "$packages" | grep -Fxq "$package_name"; then
+              printf ''
+              return 0
+            fi
+            encoded_name=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$package_name")
+            digests=$(gh api --paginate "$package_versions_endpoint/$encoded_name/versions?per_page=100" \
+              --jq ".[] | select(any(.metadata.container.tags[]?; . == \"$tag\")) | (.metadata.container.digest // .name)" \
+              | sort -u)
+            if [[ -z "$digests" ]]; then
+              printf ''
+              return 0
+            fi
+            if [[ "$(wc -l <<<"$digests" | tr -d ' ')" != 1 ]]; then
+              echo "Multiple GHCR digests currently use $package_name:$tag; refusing ambiguous release state." >&2
+              return 1
+            fi
+            printf '%s' "$digests"
+          }
+
+          check_image_state() {
+            local output_name="$1" image="$2" version_digest="" commit_digest="" mode
+            version_digest=$(tag_digest "$image" "$VERSION")
+            commit_digest=$(tag_digest "$image" "sha-$GITHUB_SHA")
+            if [[ -n "$version_digest" && -n "$commit_digest" ]]; then
+              if [[ "$version_digest" != "$commit_digest" ]]; then
+                echo "Existing version and commit tags disagree for $image; refusing to overwrite either tag." >&2
+                exit 1
+              fi
+              mode=complete
+            elif [[ -n "$commit_digest" ]]; then
+              mode=resume
+            elif [[ -n "$version_digest" ]]; then
+              echo "Found $image:$VERSION without the matching sha-$GITHUB_SHA tag; cannot safely resume." >&2
+              exit 1
+            else
+              mode=new
+            fi
+            echo "${output_name}_mode=$mode" >> "$GITHUB_OUTPUT"
+            echo "$image release state: $mode"
+          }
+
+          check_image_state mcp memory-hub-mcp
+          check_image_state auth auth-server
+          check_image_state ui memoryhub-ui
+          check_image_state migrations memoryhub-migrations
+
+          chart_digest=$(tag_digest "charts/memoryhub" "$VERSION")
+          if [[ -n "$chart_digest" ]]; then
+            echo "chart_exists=true" >> "$GITHUB_OUTPUT"
+            echo "Existing Helm chart version found; it will be compared with this source package."
+          else
+            echo "chart_exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Prepare container build contexts
+        run: |
+          bash memory-hub-mcp/deploy/build-context.sh
+          bash memoryhub-auth/build-context.sh
+          bash memoryhub-ui/deploy/build-context.sh
+          bash memoryhub-migrations/build-context.sh
+
+      - name: Build MCP image
+        id: build-mcp
+        if: steps.inventory.outputs.mcp_mode == 'new'
+        uses: redhat-actions/buildah-build@v3
+        with:
+          image: memory-hub-mcp
+          tags: ${{ steps.release.outputs.version }} sha-${{ github.sha }}
+          context: memory-hub-mcp/.build-context
+          containerfiles: memory-hub-mcp/.build-context/Containerfile
+          oci: true
+          annotations: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+
+      - name: Publish MCP image
+        id: push-mcp-commit
+        if: steps.inventory.outputs.mcp_mode == 'new'
+        uses: redhat-actions/push-to-registry@v3
+        with:
+          image: ${{ steps.build-mcp.outputs.image }}
+          tags: sha-${{ github.sha }}
+          registry: ghcr.io/${{ steps.release.outputs.owner }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish MCP release tag
+        if: steps.inventory.outputs.mcp_mode == 'new'
+        uses: redhat-actions/push-to-registry@v3
+        with:
+          image: ${{ steps.build-mcp.outputs.image }}
+          tags: ${{ steps.release.outputs.version }}
+          registry: ghcr.io/${{ steps.release.outputs.owner }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resume MCP release tag from commit image
+        if: steps.inventory.outputs.mcp_mode == 'resume'
+        shell: bash
+        run: |
+          set -euo pipefail
+          source="ghcr.io/$OWNER/memory-hub-mcp:sha-$GITHUB_SHA"
+          target="ghcr.io/$OWNER/memory-hub-mcp:$VERSION"
+          podman pull "$source"
+          podman tag "$source" "$target"
+          podman push "$target"
+
+      - name: Build auth image
+        id: build-auth
+        if: steps.inventory.outputs.auth_mode == 'new'
+        uses: redhat-actions/buildah-build@v3
+        with:
+          image: auth-server
+          tags: ${{ steps.release.outputs.version }} sha-${{ github.sha }}
+          context: memoryhub-auth/.build-context
+          containerfiles: memoryhub-auth/.build-context/Containerfile
+          oci: true
+          annotations: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+
+      - name: Publish auth image
+        id: push-auth-commit
+        if: steps.inventory.outputs.auth_mode == 'new'
+        uses: redhat-actions/push-to-registry@v3
+        with:
+          image: ${{ steps.build-auth.outputs.image }}
+          tags: sha-${{ github.sha }}
+          registry: ghcr.io/${{ steps.release.outputs.owner }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish auth release tag
+        if: steps.inventory.outputs.auth_mode == 'new'
+        uses: redhat-actions/push-to-registry@v3
+        with:
+          image: ${{ steps.build-auth.outputs.image }}
+          tags: ${{ steps.release.outputs.version }}
+          registry: ghcr.io/${{ steps.release.outputs.owner }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resume auth release tag from commit image
+        if: steps.inventory.outputs.auth_mode == 'resume'
+        shell: bash
+        run: |
+          set -euo pipefail
+          source="ghcr.io/$OWNER/auth-server:sha-$GITHUB_SHA"
+          target="ghcr.io/$OWNER/auth-server:$VERSION"
+          podman pull "$source"
+          podman tag "$source" "$target"
+          podman push "$target"
+
+      - name: Build UI image
+        id: build-ui
+        if: steps.inventory.outputs.ui_mode == 'new'
+        uses: redhat-actions/buildah-build@v3
+        with:
+          image: memoryhub-ui
+          tags: ${{ steps.release.outputs.version }} sha-${{ github.sha }}
+          context: memoryhub-ui/.build-context
+          containerfiles: memoryhub-ui/.build-context/Containerfile
+          oci: true
+          annotations: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+
+      - name: Publish UI image
+        id: push-ui-commit
+        if: steps.inventory.outputs.ui_mode == 'new'
+        uses: redhat-actions/push-to-registry@v3
+        with:
+          image: ${{ steps.build-ui.outputs.image }}
+          tags: sha-${{ github.sha }}
+          registry: ghcr.io/${{ steps.release.outputs.owner }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish UI release tag
+        if: steps.inventory.outputs.ui_mode == 'new'
+        uses: redhat-actions/push-to-registry@v3
+        with:
+          image: ${{ steps.build-ui.outputs.image }}
+          tags: ${{ steps.release.outputs.version }}
+          registry: ghcr.io/${{ steps.release.outputs.owner }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resume UI release tag from commit image
+        if: steps.inventory.outputs.ui_mode == 'resume'
+        shell: bash
+        run: |
+          set -euo pipefail
+          source="ghcr.io/$OWNER/memoryhub-ui:sha-$GITHUB_SHA"
+          target="ghcr.io/$OWNER/memoryhub-ui:$VERSION"
+          podman pull "$source"
+          podman tag "$source" "$target"
+          podman push "$target"
+
+      - name: Build migration image
+        id: build-migrations
+        if: steps.inventory.outputs.migrations_mode == 'new'
+        uses: redhat-actions/buildah-build@v3
+        with:
+          image: memoryhub-migrations
+          tags: ${{ steps.release.outputs.version }} sha-${{ github.sha }}
+          context: memoryhub-migrations/.build-context
+          containerfiles: memoryhub-migrations/.build-context/Containerfile
+          oci: true
+          annotations: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+
+      - name: Publish migration image
+        id: push-migrations-commit
+        if: steps.inventory.outputs.migrations_mode == 'new'
+        uses: redhat-actions/push-to-registry@v3
+        with:
+          image: ${{ steps.build-migrations.outputs.image }}
+          tags: sha-${{ github.sha }}
+          registry: ghcr.io/${{ steps.release.outputs.owner }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish migration release tag
+        if: steps.inventory.outputs.migrations_mode == 'new'
+        uses: redhat-actions/push-to-registry@v3
+        with:
+          image: ${{ steps.build-migrations.outputs.image }}
+          tags: ${{ steps.release.outputs.version }}
+          registry: ghcr.io/${{ steps.release.outputs.owner }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resume migration release tag from commit image
+        if: steps.inventory.outputs.migrations_mode == 'resume'
+        shell: bash
+        run: |
+          set -euo pipefail
+          source="ghcr.io/$OWNER/memoryhub-migrations:sha-$GITHUB_SHA"
+          target="ghcr.io/$OWNER/memoryhub-migrations:$VERSION"
+          podman pull "$source"
+          podman tag "$source" "$target"
+          podman push "$target"
+
+      - name: Log in Helm to GHCR
+        shell: bash
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$REGISTRY_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Package and publish Helm chart
+        id: publish-chart
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/memoryhub-chart"
+          helm package charts/memoryhub \
+            --destination "$RUNNER_TEMP/memoryhub-chart" \
+            --version "$VERSION" --app-version "$VERSION"
+          package="$RUNNER_TEMP/memoryhub-chart/memoryhub-${VERSION}.tgz"
+          chart_ref="oci://ghcr.io/$OWNER/charts/memoryhub"
+          if [[ "${{ steps.inventory.outputs.chart_exists }}" == true ]]; then
+            mkdir -p "$RUNNER_TEMP/existing-chart"
+            helm pull "$chart_ref" --version "$VERSION" \
+              --destination "$RUNNER_TEMP/existing-chart"
+            python3 - "$package" "$RUNNER_TEMP/existing-chart/memoryhub-${VERSION}.tgz" <<'PY'
+          import sys, tarfile
+
+          def contents(path):
+              with tarfile.open(path, "r:gz") as archive:
+                  return {
+                      member.name: archive.extractfile(member).read()
+                      for member in archive.getmembers()
+                      if member.isfile()
+                  }
+
+          if contents(sys.argv[1]) != contents(sys.argv[2]):
+              raise SystemExit("Existing chart version contains different files; refusing to overwrite it.")
+          print("Existing chart package matches this source; reusing it.")
+          PY
+          else
+            helm push "$package" "oci://ghcr.io/$OWNER/charts"
+          fi
+
+      - name: Record published references and digests
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          digest_for_image() {
+            local ref="$1" repo_digest
+            podman pull "$ref"
+            repo_digest=$(podman image inspect --format '{{index .RepoDigests 0}}' "$ref")
+            if [[ "$repo_digest" != *@sha256:* ]]; then
+              echo "Could not determine registry digest for $ref: $repo_digest" >&2
+              exit 1
+            fi
+            printf '%s' "${repo_digest##*@}"
+          }
+          registry_digest_for_tag() {
+            local package_name="$1" tag="$2" encoded_name digests
+            encoded_name=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$package_name")
+            digests=$(gh api --paginate "$package_versions_endpoint/$encoded_name/versions?per_page=100" \
+              --jq ".[] | select(any(.metadata.container.tags[]?; . == \"$tag\")) | (.metadata.container.digest // .name)" \
+              | sort -u)
+            if [[ "$(wc -l <<<"$digests" | tr -d ' ')" != 1 ]]; then
+              echo "Expected exactly one registry digest for $package_name:$tag; found: $digests" >&2
+              exit 1
+            fi
+            printf '%s' "$digests"
+          }
+          if [[ "$OWNER_TYPE" == "Organization" ]]; then
+            package_versions_endpoint="/orgs/$OWNER/packages/container"
+          else
+            package_versions_endpoint="/users/$OWNER/packages/container"
+          fi
+          mcp_digest=$(digest_for_image "ghcr.io/$OWNER/memory-hub-mcp:$VERSION")
+          auth_digest=$(digest_for_image "ghcr.io/$OWNER/auth-server:$VERSION")
+          ui_digest=$(digest_for_image "ghcr.io/$OWNER/memoryhub-ui:$VERSION")
+          migrations_digest=$(digest_for_image "ghcr.io/$OWNER/memoryhub-migrations:$VERSION")
+          for image in memory-hub-mcp auth-server memoryhub-ui memoryhub-migrations; do
+            release_digest=$(registry_digest_for_tag "$image" "$VERSION")
+            commit_digest=$(registry_digest_for_tag "$image" "sha-$GITHUB_SHA")
+            if [[ "$release_digest" != "$commit_digest" ]]; then
+              echo "Release and commit tags do not reference the same image: $image" >&2
+              exit 1
+            fi
+          done
+          chart_digest=$(registry_digest_for_tag "charts/memoryhub" "$VERSION")
+          for digest in "$mcp_digest" "$auth_digest" "$ui_digest" "$migrations_digest" "$chart_digest"; do
+            if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+              echo "Publisher did not return a valid sha256 digest: '$digest'." >&2
+              exit 1
+            fi
+          done
+          {
+            echo "Source commit: $GITHUB_SHA"
+            echo "Chart: oci://ghcr.io/$OWNER/charts/memoryhub:$VERSION"
+            echo "Chart digest: $chart_digest"
+            echo "MCP: ghcr.io/$OWNER/memory-hub-mcp:$VERSION ($mcp_digest)"
+            echo "Auth: ghcr.io/$OWNER/auth-server:$VERSION ($auth_digest)"
+            echo "UI: ghcr.io/$OWNER/memoryhub-ui:$VERSION ($ui_digest)"
+            echo "Migrations: ghcr.io/$OWNER/memoryhub-migrations:$VERSION ($migrations_digest)"
+          } > "$RUNNER_TEMP/memoryhub-release-artifacts.txt"
+          cat "$RUNNER_TEMP/memoryhub-release-artifacts.txt"
+
+      - name: Verify published images and chart can be pulled
+        shell: bash
+        run: |
+          set -euo pipefail
+          podman pull "ghcr.io/$OWNER/memory-hub-mcp:$VERSION"
+          podman pull "ghcr.io/$OWNER/auth-server:$VERSION"
+          podman pull "ghcr.io/$OWNER/memoryhub-ui:$VERSION"
+          podman pull "ghcr.io/$OWNER/memoryhub-migrations:$VERSION"
+          helm pull "oci://ghcr.io/$OWNER/charts/memoryhub" \
+            --version "$VERSION" --destination "$RUNNER_TEMP"
+
+      - name: Upload release artifact manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: memoryhub-release-${{ steps.release.outputs.version }}
+          path: ${{ runner.temp }}/memoryhub-release-artifacts.txt
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Create GitHub release with image digests
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          encoded_tag="${GITHUB_REF_NAME//\//%2F}"
+          if release_json=$(gh api "/repos/$GITHUB_REPOSITORY/releases/tags/$encoded_tag" \
+            2>"$RUNNER_TEMP/release-final-check.err"); then
+            draft=$(jq -r '.draft' <<<"$release_json")
+            if [[ "$draft" != true ]]; then
+              mkdir -p "$RUNNER_TEMP/existing-release"
+              gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+                --pattern memoryhub-release-artifacts.txt \
+                --pattern run-published-migrations.sh \
+                --dir "$RUNNER_TEMP/existing-release"
+              cmp "$RUNNER_TEMP/memoryhub-release-artifacts.txt" \
+                "$RUNNER_TEMP/existing-release/memoryhub-release-artifacts.txt"
+              cmp scripts/run-published-migrations.sh \
+                "$RUNNER_TEMP/existing-release/run-published-migrations.sh"
+              echo "Published release assets match this source and registry state; nothing to republish."
+              exit 0
+            fi
+          else
+            if ! grep -q 'HTTP 404' "$RUNNER_TEMP/release-final-check.err"; then
+              cat "$RUNNER_TEMP/release-final-check.err" >&2
+              echo "Could not determine whether a release already exists." >&2
+              exit 1
+            fi
+            gh release create "$GITHUB_REF_NAME" \
+              --verify-tag --draft \
+              --title "MemoryHub $VERSION" \
+              --notes "Published MemoryHub application images, database migration runner, and Helm chart for $VERSION. See the attached manifest for image and chart digests."
+          fi
+          gh release upload "$GITHUB_REF_NAME" \
+            "$RUNNER_TEMP/memoryhub-release-artifacts.txt" \
+            scripts/run-published-migrations.sh --clobber
+          gh release edit "$GITHUB_REF_NAME" --draft=false
