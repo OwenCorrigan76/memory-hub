@@ -3,7 +3,7 @@
 Loads ``.memoryhub.yaml`` from the project root (or any parent directory)
 and exposes a typed :class:`ProjectConfig`. The loader is used by
 :class:`memoryhub.MemoryHubClient` to apply ``retrieval_defaults`` to
-outbound ``search_memory`` calls automatically.
+outbound ``search_memory`` calls and ``memory_capture`` to thread creation.
 
 Schema reference: ``docs/agent-memory-ergonomics/design.md`` — see the
 "Project Configuration" section. Pattern E fields (``live_subscription``
@@ -82,6 +82,14 @@ class RetrievalDefaults(BaseModel):
     default_mode: Literal["full", "index", "full_only"] = "full"
 
 
+class MemoryCaptureConfig(BaseModel):
+    """How much useful information should be captured from conversations."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    extraction_profile: Literal["minimal", "verbose"] = "minimal"
+
+
 class ProjectConfig(BaseModel):
     """Top-level project config loaded from ``.memoryhub.yaml``.
 
@@ -95,6 +103,7 @@ class ProjectConfig(BaseModel):
         default=None,
         description="Project identifier for project-scoped memories.",
     )
+    memory_capture: MemoryCaptureConfig = Field(default_factory=MemoryCaptureConfig)
     memory_loading: MemoryLoadingConfig = Field(default_factory=MemoryLoadingConfig)
     retrieval_defaults: RetrievalDefaults = Field(default_factory=RetrievalDefaults)
 

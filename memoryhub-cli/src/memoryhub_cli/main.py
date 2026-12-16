@@ -51,6 +51,7 @@ from memoryhub_cli.output import (
 )
 from memoryhub_cli.persona import persona_app
 from memoryhub_cli.project_config import (
+    ExtractionProfile,
     FocusSource,
     InitChoices,
     LoadingPattern,
@@ -1025,6 +1026,12 @@ How should session focus be inferred?
   4) Auto (try inference, fall back to ask)\
 """
 
+_EXTRACTION_PROFILE_PROMPT = """\
+How much should the agent remember from conversations?
+  1) Minimal (default) — save durable, high-signal information and skip minor details
+  2) Verbose — save a broader range of useful details and context
+"""
+
 _CONTRADICTION_BLURBS: dict[str, str] = {
     "focused": """\
 Cross-domain contradiction detection:
@@ -1049,6 +1056,10 @@ _PATTERN_BY_INDEX: dict[int, LoadingPattern] = {
     4: "jit",
 }
 _FOCUS_BY_INDEX = {1: "declared", 2: "directory", 3: "first_turn", 4: "auto"}
+_EXTRACTION_PROFILE_BY_INDEX: dict[int, ExtractionProfile] = {
+    1: "minimal",
+    2: "verbose",
+}
 
 
 def _prompt_choice(prompt_text: str, choices: dict, default: int) -> int:
@@ -1089,6 +1100,11 @@ def config_init(
         "-p",
         help="Project identifier for project-scoped memories.",
     ),
+    extraction_profile: ExtractionProfile | None = typer.Option(
+        None,
+        "--extraction-profile",
+        help="Conversation extraction profile: minimal (default) or verbose.",
+    ),
     non_interactive: bool = typer.Option(
         False,
         "--non-interactive",
@@ -1114,6 +1130,7 @@ def config_init(
         focus_source: FocusSource = "auto"
         keep_contradictions = False
         campaigns: list[str] = []
+        selected_extraction_profile: ExtractionProfile = extraction_profile or "minimal"
     else:
         shape_idx = _prompt_choice(_SHAPE_PROMPT, _SHAPE_BY_INDEX, default=1)
         shape = _SHAPE_BY_INDEX[shape_idx]
@@ -1127,6 +1144,16 @@ def config_init(
 
         focus_idx = _prompt_choice(_FOCUS_PROMPT, _FOCUS_BY_INDEX, default=4)
         focus_source = _FOCUS_BY_INDEX[focus_idx]
+
+        if extraction_profile is None:
+            profile_idx = _prompt_choice(
+                _EXTRACTION_PROFILE_PROMPT,
+                _EXTRACTION_PROFILE_BY_INDEX,
+                default=1,
+            )
+            selected_extraction_profile = _EXTRACTION_PROFILE_BY_INDEX[profile_idx]
+        else:
+            selected_extraction_profile = extraction_profile
 
         if shape == "broad":
             # Broad mode already loads everything — contradiction detection
@@ -1163,6 +1190,7 @@ def config_init(
         pattern=pattern,
         focus_source=focus_source,
         cross_domain_contradiction_detection=keep_contradictions,
+        extraction_profile=selected_extraction_profile,
         campaigns=campaigns,
         project_id=project,
     )
@@ -1231,6 +1259,7 @@ def config_init(
     console.print(f"  Session shape: {shape} ({mode_explanation})")  # noqa: T201
     console.print(f"  Loading: {pattern}")  # noqa: T201
     console.print(f"  Focus source: {focus_source}")  # noqa: T201
+    console.print(f"  Conversation extraction: {selected_extraction_profile}")  # noqa: T201
     cross = "on" if keep_contradictions else "off"
     console.print(f"  Cross-domain contradictions: {cross}")  # noqa: T201
     if campaigns:
@@ -2147,7 +2176,12 @@ def thread_create(
 
     async def _do():
         async with client:
-            return await client.create_thread(scope, title=title)
+            project_config = load_project_config()
+            return await client.create_thread(
+                scope,
+                title=title,
+                extraction_profile=project_config.memory_capture.extraction_profile,
+            )
 
     result = _run_command(_do(), output)
 

@@ -7,7 +7,7 @@ REST API layer. They are intentionally separate from the SQLAlchemy ORM models.
 import uuid
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -532,6 +532,10 @@ class ConversationThreadCreate(BaseModel):
 
     scope: MemoryScope
     title: str | None = Field(default=None, description="Optional human-readable thread name")
+    extraction_profile: Literal["minimal", "verbose"] = Field(
+        default="minimal",
+        description="Conversation extraction profile used for this thread.",
+    )
     a2a_context_id: str | None = Field(default=None, description="A2A contextId for cross-agent threads")
     participant_ids: list[str] = Field(default_factory=list, description="Agent/user identities in this thread")
     participant_access: dict[str, AccessLevel] | None = Field(

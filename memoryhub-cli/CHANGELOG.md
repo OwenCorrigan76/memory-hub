@@ -4,6 +4,10 @@ All notable changes to the `memoryhub-cli` package.
 
 ## [Unreleased]
 
+- `memoryhub config init` offers Minimal (default) and Verbose conversation
+  extraction profiles, writes the selection to `.memoryhub.yaml`, and emits
+  matching agent instructions. `--extraction-profile` selects a profile
+  without prompting; thread creation through the configured SDK inherits it.
 - Generated SessionStart hooks report missing credentials, URL, CLI, or
   connection/search failures with a recovery action while keeping the session
   available.

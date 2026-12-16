@@ -16,6 +16,9 @@ Published to PyPI as [`memoryhub`](https://pypi.org/project/memoryhub/). Lives i
 
 ### [Unreleased]
 
+- **Conversation extraction profiles (#803)**: `create_thread()` accepts
+  `extraction_profile="minimal"|"verbose"` and defaults to the project
+  setting from `.memoryhub.yaml` when loaded through `from_env()`.
 - **Actionable MCP errors (#655)**: MCP tool failures include structured
   `error` and `next_action` fields. SDK exceptions expose the recovery hint
   through `next_action`.
@@ -82,6 +85,11 @@ Published to PyPI as [`memoryhub-cli`](https://pypi.org/project/memoryhub-cli/).
 ### [Unreleased]
 
 - **Canonical extraction guidance (#686)**: The generated rule file's memory-hygiene section references `prompts/extraction-guidelines.md` (version 1.0). Run `memoryhub config regenerate` to refresh an existing rule file.
+- **Conversation extraction profiles (#803)**: `memoryhub config init` asks
+  for Minimal (default) or Verbose, stores the choice in
+  `memory_capture.extraction_profile`, and generates matching capture
+  instructions. `--extraction-profile` supports non-interactive setup and
+  thread creation through the configured SDK inherits the selected profile.
 - **SessionStart diagnostics (#655)**: Generated hooks explain why MemoryHub
   memories could not be loaded and recommend a recovery action while allowing
   the session to start.
@@ -121,6 +129,9 @@ OpenShift; not published as a package.
   (version 1.0) — the canonical contract for what to extract, skip rules,
   scope, weight bands, and `content_type`. The fact-extraction prompt is
   aligned with the same guidance.
+- **Conversation extraction profiles (#803)**: `thread(action="create")`
+  accepts `options.extraction_profile` and persists it with the thread so
+  conversation extraction uses the selected prompt.
 - **Actionable tool errors (#655)**: MCP tool failures include structured
   `error` and `next_action` fields, plus readable error text for agents.
 - Contradiction resolution now stages its required audit event in the same
@@ -148,6 +159,9 @@ memory-hub-mcp and memoryhub-auth; not published as a standalone package.
   `content_type` rules with it. `tests/test_extraction_guidance.py` pins
   the guidance version, required sections, and every consumer reference so
   the pathways cannot silently diverge.
+- **Conversation extraction profiles (#803)**: Thread creation stores the
+  selected profile in `retention_policy`; the conversation extraction worker
+  selects the matching prompt and records its profile-specific hash.
 - Requests (`models/requests.py`, `queries/requests.py`, `services/requests.py`,
   migration `034_requests`): submit, withdraw and the locked decided
   transition for promotion, shared-knowledge, project-access and restore

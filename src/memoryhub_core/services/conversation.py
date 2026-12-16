@@ -107,6 +107,7 @@ async def create_thread(
             "min_retention_days": 30,
             "inherited_from": "system:default",
         }
+    retention_policy["extraction_profile"] = data.extraction_profile
 
     # Compute expiration timestamp
     ttl_days = retention_policy["ttl_days"]

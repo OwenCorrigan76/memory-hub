@@ -49,20 +49,26 @@ _RETRY_DELAYS = [0.0, 30.0, 60.0, 120.0]
 _prompt_cache: dict[str, tuple[str, str]] = {}
 
 
-def _load_prompt() -> tuple[str, str]:
-    """Load the extraction prompt and return (system_prompt, prompt_hash)."""
-    if "default" in _prompt_cache:
-        return _prompt_cache["default"]
+def _load_prompt(profile: str = "minimal") -> tuple[str, str]:
+    """Load a profile-specific prompt and return it with its content hash."""
+    if profile not in ("minimal", "verbose"):
+        profile = "minimal"
+    if profile in _prompt_cache:
+        return _prompt_cache[profile]
 
     prompt_path = (
         Path(__file__).resolve().parents[3] / "prompts" / "conversation_extraction.yaml"
     )
     raw = prompt_path.read_text()
     data = yaml.safe_load(raw)
-    system_prompt = data["system_prompt"]
+    system_prompt = f"{data['system_prompt'].rstrip()}\n\n{data['profiles'][profile].strip()}"
     prompt_hash = hashlib.sha256(system_prompt.encode()).hexdigest()
 
-    _prompt_cache["default"] = (system_prompt, prompt_hash)
+    _prompt_cache[profile] = (system_prompt, prompt_hash)
+    if profile == "minimal":
+        # Preserve the legacy cache key used by conversation_extraction's
+        # compatibility shim and existing callers.
+        _prompt_cache["default"] = (system_prompt, prompt_hash)
     return system_prompt, prompt_hash
 
 
@@ -200,6 +206,8 @@ async def _extract_window(
     url: str,
     embedding_service: Any,
     extraction_run_id: str,
+    system_prompt: str | None = None,
+    prompt_hash: str | None = None,
     s3_adapter: Any | None = None,
     dry_run: bool = False,
 ) -> list[ReconciliationResult]:
@@ -207,7 +215,8 @@ async def _extract_window(
 
     Returns list of ReconciliationResult decisions from this window.
     """
-    system_prompt, prompt_hash = _load_prompt()
+    if system_prompt is None or prompt_hash is None:
+        system_prompt, prompt_hash = _load_prompt()
     formatted = _format_messages(messages)
 
     extractions = await _call_extraction_llm(
@@ -411,9 +420,6 @@ async def extract_from_thread(
             "or pass model/model_url in options."
         )
 
-    _, prompt_hash = _load_prompt()
-    extraction_run_id = f"dream:{model}:{prompt_hash}:{datetime.now(UTC).isoformat()}"
-
     # Load thread
     stmt = select(ConversationThread).where(
         ConversationThread.id == thread_id,
@@ -429,6 +435,12 @@ async def extract_from_thread(
 
     # Determine extraction mode from retention_policy
     retention = thread.retention_policy or {}
+    extraction_profile = retention.get("extraction_profile", "minimal")
+    if extraction_profile not in ("minimal", "verbose"):
+        extraction_profile = "minimal"
+    system_prompt, prompt_hash = _load_prompt(extraction_profile)
+    extraction_run_id = f"dream:{model}:{prompt_hash}:{datetime.now(UTC).isoformat()}"
+
     mode = retention.get("extraction_mode", "per_turn")
     if mode not in ("per_turn", "per_session", "per_message"):
         mode = "per_turn"
@@ -502,6 +514,8 @@ async def extract_from_thread(
                     url=url,
                     embedding_service=embedding_service,
                     extraction_run_id=extraction_run_id,
+                    system_prompt=system_prompt,
+                    prompt_hash=prompt_hash,
                     s3_adapter=s3_adapter,
                     dry_run=dry_run,
                 )

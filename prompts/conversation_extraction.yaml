@@ -3,7 +3,7 @@ description: >
   Extracts discrete facts, preferences, decisions, and knowledge from
   conversation messages to produce self-contained memory nodes. Used by
   the conversation extraction pipeline (#168 Phase 3).
-version: "1.0"
+version: "2.0"
 
 parameters:
   - temperature: 0.0
@@ -46,8 +46,8 @@ system_prompt: |
   - Do not extract greetings, acknowledgments, or procedural chatter.
   - Do not extract information that is purely ephemeral (e.g., "the build
     is running right now").
-  - Merge related facts into a single extraction rather than creating
-    near-duplicates.
+  - Avoid near-duplicate extractions. Combine related details only when they
+    share the same scope, subject, and lifecycle; keep distinct facts separate.
   - Prefer concrete facts over vague summaries.
   - Preserve the narrowest appropriate scope and project context when the
     source messages provide them; do not invent a project identifier.
@@ -55,7 +55,26 @@ system_prompt: |
     explicit and the calling surface supports those scopes.
   - Preserve important qualifiers and time horizons, especially when a fact
     revises an earlier preference or decision.
+  - Do not invent details or infer facts that are not stated.
   - If the conversation contains no extractable information, return
     {"extractions": []}.
+
+profiles:
+  minimal: |
+    Be selective. Keep only durable, high-signal information that is likely
+    to help in future conversations, such as stable preferences, important
+    decisions, hard constraints, and useful project facts. Skip minor,
+    incidental, or short-lived details. Combine closely related details into
+    a concise extraction, usually one or two sentences. Keep distinct facts
+    separate when their scope, subject, or lifecycle differs, and avoid
+    near-duplicates.
+  verbose: |
+    Capture a broader range of useful information. Preserve relevant details
+    about what happened, when and where it happened, who was involved, and
+    why it mattered when those details are present in the conversation.
+    Include useful supporting context, while still skipping filler,
+    speculation, and purely ephemeral status updates. Keep distinct facts
+    separate when their scope, subject, or lifecycle differs, and avoid
+    near-duplicates.
 
 template: "{messages}"

@@ -226,6 +226,11 @@ How should session focus be inferred?
   4) Auto (try inference, fall back to ask)
 Choice [4]: 4
 
+How much should the agent remember from conversations?
+  1) Minimal (default) — save durable, high-signal information
+  2) Verbose — save a broader range of useful details and context
+Choice [1]: 1
+
 Cross-domain contradiction detection:
   Focused mode loads only memories matching session topic. If you make
   a decision in this session that contradicts a memory from a different
@@ -241,6 +246,9 @@ Cross-domain contradiction detection:
 ### .memoryhub.yaml schema
 
 ```yaml
+memory_capture:
+  extraction_profile: minimal  # or: verbose
+
 memory_loading:
   mode: focused                  # or: broad
   pattern: lazy_with_rebias      # or: eager, lazy, jit
@@ -260,6 +268,16 @@ retrieval_defaults:
   max_response_tokens: 4000
   default_mode: full             # or: index, full_only
 ```
+
+`memory_capture.extraction_profile` controls how broadly conversation details
+are captured by the client agent and which extraction prompt the server uses
+for new threads. `minimal` (the default) prioritizes durable, high-signal
+information; `verbose` captures a broader range of useful details and context.
+The profile changes capture breadth. Both profiles follow the same safety,
+scope, and durability constraints in the
+[canonical extraction guidance](../../prompts/extraction-guidelines.md); the
+profile does not choose whether the agent or server is responsible for
+extraction.
 
 For memory-hub itself, the right defaults are `mode: focused, pattern: lazy_with_rebias, focus_source: auto, session_focus_weight: 0.4, live_subscription: false`. For a swarm project, `mode: broad, pattern: eager, session_focus_weight: 0.0, live_subscription: true, push_transport: queue`.
 

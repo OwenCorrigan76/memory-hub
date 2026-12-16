@@ -4,6 +4,7 @@ from memoryhub.client import MemoryHubClient, MemoryUpdatedCallback
 from memoryhub.config import (
     CONFIG_FILENAME,
     ConfigError,
+    MemoryCaptureConfig,
     MemoryLoadingConfig,
     ProjectConfig,
     RetrievalDefaults,
@@ -39,6 +40,7 @@ __all__ = [
     # Project configuration
     "CONFIG_FILENAME",
     "ConfigError",
+    "MemoryCaptureConfig",
     "MemoryLoadingConfig",
     "ProjectConfig",
     "RetrievalDefaults",

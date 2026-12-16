@@ -23,6 +23,7 @@ _VALID_ACTIONS = frozenset({
 _CREATE_OPTS = frozenset({
     "title", "participant_ids", "participant_access",
     "a2a_context_id", "scope_id", "owner_id", "metadata", "tenant_id",
+    "extraction_profile",
 })
 _APPEND_OPTS = frozenset({"actor_id", "tool_call_id", "metadata", "a2a_context_id"})
 _GET_OPTS = frozenset({"limit", "before_sequence", "include_messages"})
@@ -99,7 +100,7 @@ async def thread(
 
     Actions:
       create(scope, [options: title, participant_ids, participant_access,
-             a2a_context_id, metadata])
+             a2a_context_id, metadata, extraction_profile (minimal|verbose)])
         Create a new conversation thread.
       append(thread_id, role, content, [options: actor_id, tool_call_id,
              metadata])
