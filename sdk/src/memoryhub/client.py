@@ -156,11 +156,11 @@ class MemoryHubClient:
                 If both ``url`` and ``server_url`` are provided they
                 must match.
             project_config: Optional project-level config. When omitted,
-                all-defaults :class:`ProjectConfig` is used; the
-                ``retrieval_defaults`` section is applied to outbound
-                ``search_memory`` calls when callers do not pass an
-                explicit value. Use :func:`memoryhub.load_project_config`
-                or :meth:`from_env` to auto-discover ``.memoryhub.yaml``.
+                all-defaults :class:`ProjectConfig` is used; its retrieval
+                defaults and memory capture profile are applied where callers
+                do not pass an explicit value. Use
+                :func:`memoryhub.load_project_config` or :meth:`from_env` to
+                auto-discover ``.memoryhub.yaml``.
         """
         # Normalize empty strings to None so that
         # MemoryHubClient(api_key="") behaves the same as from_env
@@ -247,7 +247,8 @@ class MemoryHubClient:
             auto_discover_config: When True (default), walk up from the
                 current working directory looking for ``.memoryhub.yaml``
                 and apply its ``retrieval_defaults`` to outbound search
-                calls. Set False to skip discovery entirely.
+                calls and ``memory_capture`` to thread creation. Set False
+                to skip discovery entirely.
 
         Reads (API key mode): MEMORYHUB_API_KEY, plus MEMORYHUB_URL or
         MEMORYHUB_SERVER_URL.
@@ -1709,10 +1710,16 @@ class MemoryHubClient:
         participant_ids: list[str] | None = None,
         participant_access: dict[str, str] | None = None,
         a2a_context_id: str | None = None,
+        extraction_profile: Literal["minimal", "verbose"] | None = None,
         metadata: dict[str, Any] | None = None,
         tenant_id: str | None = None,
     ) -> ConversationThread:
-        """Create a new conversation thread."""
+        """Create a thread using the configured capture profile by default.
+
+        ``extraction_profile`` may explicitly select ``"minimal"`` or
+        ``"verbose"``. When omitted, ``memory_capture.extraction_profile``
+        from the loaded project config is used.
+        """
         opts: dict[str, Any] = {}
         if scope_id is not None:
             opts["scope_id"] = scope_id
@@ -1726,6 +1733,11 @@ class MemoryHubClient:
             opts["participant_access"] = participant_access
         if a2a_context_id is not None:
             opts["a2a_context_id"] = a2a_context_id
+        resolved_profile = (
+            extraction_profile or self._project_config.memory_capture.extraction_profile
+        )
+        if resolved_profile != "minimal":
+            opts["extraction_profile"] = resolved_profile
         if metadata is not None:
             opts["metadata"] = metadata
         if tenant_id is not None:

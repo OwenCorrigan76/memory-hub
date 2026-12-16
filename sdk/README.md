@@ -123,7 +123,7 @@ client = MemoryHubClient.from_env()
 
 ## Project configuration
 
-`MemoryHubClient.from_env()` (and construction without an explicit `project_config` argument) auto-discovers `.memoryhub.yaml` by walking up from the current working directory. If found, the file's `retrieval_defaults` are applied to outbound calls whenever the caller omits the corresponding argument, and `memory_loading.live_subscription` controls whether the client subscribes to push updates on connect.
+`MemoryHubClient.from_env()` (and construction without an explicit `project_config` argument) auto-discovers `.memoryhub.yaml` by walking up from the current working directory. If found, the file's `retrieval_defaults` are applied to outbound calls whenever the caller omits the corresponding argument, `memory_loading.live_subscription` controls whether the client subscribes to push updates on connect, and `memory_capture.extraction_profile` is used when creating conversation threads.
 
 In practice that means a caller can write a plain search and inherit the project's retrieval policy:
 

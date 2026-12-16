@@ -4,6 +4,8 @@ All notable changes to the `memoryhub` SDK package.
 
 ## [Unreleased]
 
+- `create_thread()` accepts `extraction_profile="minimal"|"verbose"` and
+  defaults to the configured project profile when using `from_env()`.
 - Expose MCP tool error recovery guidance through the `next_action` attribute
   on SDK exceptions.
 

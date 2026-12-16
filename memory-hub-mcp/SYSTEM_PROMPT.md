@@ -65,7 +65,8 @@ memory(action="report", memory_id="...", options={observed_behavior: "..."})
 Use threads for conversation persistence across sessions:
 
 ```
-thread(action="create", options={title: "Feature discussion"})
+thread(action="create", options={title: "Feature discussion",
+                                  extraction_profile: "minimal"})
 thread(action="append", thread_id="...", content="Key decision: use FastAPI")
 thread(action="get", thread_id="...")
 ```
